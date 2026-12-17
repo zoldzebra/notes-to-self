@@ -28,13 +28,15 @@ MIX_ENV=test mix ecto.migrate
 mix coveralls
 ```
 
-The test database is `notes_to_self_test` (optionally suffixed by `MIX_TEST_PARTITION`). Coverage requires 100% of application-owned executable lines; `coveralls.json` lists exclusions for generated framework code and test support. CI runs the same PostgreSQL-backed gate.
+The test database is `notes_to_self_test` (optionally suffixed by `MIX_TEST_PARTITION`). Coverage requires 100% of application-owned executable lines; `coveralls.json` lists exclusions for generated framework code and test support, and compile-time Phoenix quote definitions are excluded inline. CI runs the same PostgreSQL-backed gate.
 
 ## Production
 
 Set `DATABASE_URL`, `SECRET_KEY_BASE`, `PHX_HOST`, `TLS_CERTFILE`, and `TLS_KEYFILE` via deployment secret management. `SECRET_KEY_BASE` must be a production-only secret generated with `mix phx.gen.secret`. The optional `DATABASE_SOCKET_DIR` selects a PostgreSQL Unix socket, `POOL_SIZE` controls the database pool, `PORT` sets the HTTPS listener port (default `4000`), and `PHX_BIND_IP` sets its bind address (default `::`).
 
-Run `MIX_ENV=prod mix ecto.migrate` and `MIX_ENV=prod mix assets.deploy`, then start with `PHX_SERVER=true MIX_ENV=prod mix phx.server`. These commands require the production environment variables above. Terminate TLS at the application or use TLS pass-through; TLS-terminating reverse proxies and forwarded-protocol headers are not supported. The production endpoint has no HTTP listener, sends HSTS on HTTPS, and uses secure, HTTP-only, SameSite session cookies. If an external HTTP listener is added, reject unsafe requests before forwarding them and permit only safe redirects to the canonical HTTPS origin.
+Run `MIX_ENV=prod mix ecto.migrate` and `MIX_ENV=prod mix assets.deploy`, then start with `PHX_SERVER=true MIX_ENV=prod mix phx.server`. These commands require the production environment variables above. By default, terminate TLS at the application or use TLS pass-through. The default production endpoint has no HTTP listener, sends HSTS on HTTPS, and uses secure, HTTP-only, SameSite session cookies. If an external HTTP listener is added, reject unsafe requests before forwarding them and permit only safe redirects to the canonical HTTPS origin.
+
+For Railway deployment, see [Railway deployment](./RAILWAY.md).
 
 ## Documentation naming
 

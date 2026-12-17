@@ -19,6 +19,8 @@ defmodule NotesToSelfWeb do
 
   def static_paths, do: ~w(assets css fonts images favicon.ico robots.txt)
 
+  # These quoted definitions are expanded before runtime coverage starts.
+  # coveralls-ignore-start
   def router do
     quote do
       use Phoenix.Router, helpers: false
@@ -90,6 +92,8 @@ defmodule NotesToSelfWeb do
       unquote(verified_routes())
     end
   end
+
+  # coveralls-ignore-stop
 
   def verified_routes do
     quote do
