@@ -101,7 +101,11 @@ defmodule NotesToSelfWeb.HomeLiveTest do
       render_change(view, "validate_note", %{"note" => %{"body" => "today", "interval" => "0"}})
 
     today_after = Date.utc_today()
-    assert Enum.any?([today_before, today_after], &(html =~ "Check-back date: #{&1}"))
+
+    assert Enum.any?(
+             [today_before, today_after],
+             &(html =~ "Check-back date: #{readable_date(&1)}")
+           )
 
     html =
       render_submit(view, "create_note", %{"note" => %{"body" => "today", "interval" => "0"}})
@@ -109,7 +113,7 @@ defmodule NotesToSelfWeb.HomeLiveTest do
     note = Repo.one!(Note)
     assert note.user_id == user.id
     assert note.check_back_date in [today_before, today_after, Date.utc_today()]
-    assert html =~ "Note saved for #{note.check_back_date}"
+    assert html =~ "Note saved for #{readable_date(note.check_back_date)}"
     assert {:ok, "today"} = Crypto.decrypt(note)
   end
 
@@ -194,5 +198,116 @@ defmodule NotesToSelfWeb.HomeLiveTest do
 
     assert html =~ "Could not save your note"
     assert Repo.aggregate(Note, :count) == 0
+  end
+
+  test "mount and midnight refresh show only authorized due unread notes", %{
+    conn: conn,
+    user: user
+  } do
+    today = Date.utc_today()
+    tomorrow = Date.add(today, 1)
+    {:ok, due} = insert_note(user, "visible due body", ~D[2000-02-05])
+    {:ok, future} = insert_note(user, "hidden future body", tomorrow)
+
+    {:ok, view, html} = live(conn, "/")
+    assert html =~ "visible due body"
+    assert html =~ "Created: January 1, 2024 at 00:00 UTC"
+    assert html =~ "Check-back date: February 5, 2000"
+    refute html =~ "hidden future body"
+    assert has_element?(view, "#active-note-#{due.id}")
+
+    Repo.delete!(future)
+    {:ok, _future_due} = insert_note(user, "hidden future body", today)
+
+    send(view.pid, :utc_midnight)
+    html = render(view)
+    assert html =~ "visible due body"
+    assert html =~ "hidden future body"
+  end
+
+  test "due note is escaped and mark-read removes it from the active page", %{
+    conn: conn,
+    user: user
+  } do
+    today = Date.utc_today()
+    {:ok, due} = insert_note(user, "<script>alert('x')</script>", today)
+
+    {:ok, view, html} = live(conn, "/")
+    assert html =~ "&lt;script&gt;alert"
+    refute html =~ "<script>alert"
+
+    html = render_click(view, "mark_note_read", %{"note_id" => due.id})
+
+    assert html =~ "Note marked as read."
+    assert html =~ "No due unread notes."
+    refute has_element?(view, "#active-note-#{due.id}")
+    assert Repo.reload!(due).read_at != nil
+
+    html = render_click(view, "mark_note_read", %{"note_id" => due.id})
+    assert html =~ "Note marked as read."
+  end
+
+  test "scheduled and cross-user mark-read attempts cannot change state", %{
+    conn: conn,
+    user: user
+  } do
+    today = Date.utc_today()
+    tomorrow = Date.add(today, 1)
+    {:ok, future} = insert_note(user, "must remain private", tomorrow)
+
+    {:ok, other} = Accounts.register_user(%{username: "phase_three_other", password: "password"})
+    {:ok, other_note} = insert_note(other, "other private body", today)
+
+    {:ok, view, html} = live(conn, "/")
+    refute html =~ "must remain private"
+    refute html =~ "other private body"
+
+    html = render_click(view, "mark_note_read", %{"note_id" => future.id})
+    assert html =~ "That note is not due yet."
+    assert Repo.reload!(future).read_at == nil
+
+    html = render_click(view, "mark_note_read", %{"note_id" => other_note.id})
+    assert html =~ "That note could not be found."
+    assert Repo.reload!(other_note).read_at == nil
+
+    html = render_click(view, "mark_note_read", %{})
+    assert html =~ "Could not mark the note as read."
+  end
+
+  test "invalid mark-read IDs and due-list decryption failures show generic feedback", %{
+    conn: conn,
+    user: user
+  } do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = render_click(view, "mark_note_read", %{"note_id" => "not-an-id"})
+    assert html =~ "Could not mark the note as read."
+
+    today = Date.utc_today()
+    {:ok, tampered} = insert_note(user, "tampered live body", today)
+
+    tampered
+    |> Ecto.Changeset.change(ciphertext: <<0>>)
+    |> Repo.update!()
+
+    send(view.pid, :utc_midnight)
+    html = render(view)
+    assert html =~ "Due notes could not be loaded."
+  end
+
+  defp readable_date(date), do: "#{Calendar.strftime(date, "%B")} #{date.day}, #{date.year}"
+
+  defp insert_note(user, body, check_back_date) do
+    {:ok, encrypted} = Crypto.encrypt(body, user.id, check_back_date)
+
+    %Note{}
+    |> Note.create_changeset(
+      Map.merge(encrypted, %{
+        user_id: user.id,
+        check_back_date: check_back_date,
+        inserted_at: ~U[2024-01-01 00:00:00Z]
+      })
+    )
+    |> Repo.insert()
   end
 end

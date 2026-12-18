@@ -135,7 +135,7 @@ The MVP supports individual accounts. A visitor registers with a username and pa
 - After successful creation, note text and interval are immutable. There is no edit operation in the UI or API.
 - Encrypt the note body with authenticated encryption before storing it. Persist the encrypted payload and the metadata required to decrypt and authenticate it; never persist a plaintext body field.
 - The system stores a UTC creation timestamp and a date-only `check_back_date`, calculated by adding the selected number of calendar months to the current UTC calendar date at creation. If the target month lacks the original day (for example, January 31 plus one month), use the last valid day of that target month.
-- Persist `check_back_date` using PostgreSQL's `DATE` type. It contains no time or timezone component; show it in the UI as an unambiguous `YYYY-MM-DD` date, not a timestamp.
+- Persist `check_back_date` using PostgreSQL's `DATE` type. It contains no time or timezone component; show it in the UI as a readable date such as `January 1, 2024`, not a timestamp.
 - Store the resolved date so future configuration changes do not reschedule existing notes.
 
 **Acceptance:** Invalid length, blank text, unsupported intervals, unauthenticated creation, and attempts to edit are rejected server-side and leave persisted data unchanged. A persisted note row contains no plaintext note body.

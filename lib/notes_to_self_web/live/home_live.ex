@@ -6,7 +6,16 @@ defmodule NotesToSelfWeb.HomeLive do
   alias NotesToSelf.Notes.Policy
 
   def mount(_params, _session, socket) do
-    {:ok, assign_form(socket, %{}, %{})}
+    today = Date.utc_today()
+
+    socket =
+      socket
+      |> assign_form(%{}, %{})
+      |> assign(today_utc: today)
+      |> refresh_due_notes(today)
+
+    schedule_midnight_refresh()
+    {:ok, socket}
   end
 
   def handle_event("validate_note", %{"note" => attrs}, socket) when is_map(attrs) do
@@ -20,8 +29,9 @@ defmodule NotesToSelfWeb.HomeLive do
       {:ok, note} ->
         {:noreply,
          socket
-         |> put_flash(:info, "Note saved for #{Date.to_iso8601(note.check_back_date)}.")
-         |> assign_form(%{}, %{})}
+         |> put_flash(:info, "Note saved for #{format_date(note.check_back_date)}.")
+         |> assign_form(%{}, %{})
+         |> refresh_due_notes(Date.utc_today())}
 
       {:error, errors} when is_map(errors) and not is_struct(errors) ->
         {:noreply, assign_form(socket, attrs, errors)}
@@ -41,6 +51,47 @@ defmodule NotesToSelfWeb.HomeLive do
      assign_form(socket, %{}, %{body: "Enter a note.", interval: "Choose an interval."})}
   end
 
+  def handle_event("mark_note_read", params, socket) when is_map(params) do
+    case params do
+      %{"note_id" => note_id} ->
+        today = Date.utc_today()
+
+        case Notes.mark_note_read(socket.assigns.current_user, note_id, today, DateTime.utc_now()) do
+          {:ok, _note} ->
+            {:noreply,
+             socket
+             |> put_flash(:info, "Note marked as read.")
+             |> assign(today_utc: today)
+             |> refresh_due_notes(today)}
+
+          {:error, :not_due} ->
+            {:noreply, put_flash(socket, :error, "That note is not due yet.")}
+
+          {:error, :not_found} ->
+            {:noreply, put_flash(socket, :error, "That note could not be found.")}
+
+          {:error, _reason} ->
+            Logger.error("Marking note read failed")
+            {:noreply, put_flash(socket, :error, "Could not mark the note as read.")}
+        end
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not mark the note as read.")}
+    end
+  end
+
+  def handle_info(:utc_midnight, socket) do
+    today = Date.utc_today()
+    schedule_midnight_refresh()
+
+    {:noreply,
+     socket
+     |> assign(today_utc: today)
+     |> refresh_due_notes(today)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
   defp validation_errors(attrs, policy) do
     case Notes.validate(attrs, policy) do
       {:ok, _, _} -> %{}
@@ -55,7 +106,7 @@ defmodule NotesToSelfWeb.HomeLive do
     date =
       with {:ok, months} <- Policy.interval(interval, policy),
            {:ok, date} <- Notes.check_back_date(Date.utc_today(), months) do
-        Date.to_iso8601(date)
+        format_date(date)
       else
         :error ->
           nil
@@ -81,6 +132,34 @@ defmodule NotesToSelfWeb.HomeLive do
 
   defp text_value(_value), do: ""
 
+  defp format_created_at(%DateTime{} = datetime) do
+    "#{format_date(datetime)} at #{Calendar.strftime(datetime, "%H:%M")} UTC"
+  end
+
+  defp format_date(date), do: "#{Calendar.strftime(date, "%B")} #{date.day}, #{date.year}"
+
+  defp refresh_due_notes(socket, today) do
+    case Notes.list_due_notes(socket.assigns.current_user, today) do
+      {:ok, active_notes} ->
+        assign(socket, active_notes: active_notes)
+
+      {:error, _reason} ->
+        Logger.error("Loading due notes failed")
+
+        socket
+        |> assign(active_notes: [])
+        |> put_flash(:error, "Due notes could not be loaded.")
+    end
+  end
+
+  defp schedule_midnight_refresh do
+    now = DateTime.utc_now()
+    tomorrow = Date.add(DateTime.to_date(now), 1)
+    midnight = DateTime.new!(tomorrow, ~T[00:00:00], "Etc/UTC")
+    delay = max(DateTime.diff(midnight, now, :millisecond), 0)
+    Process.send_after(self(), :utc_midnight, delay)
+  end
+
   def render(assigns) do
     ~H"""
     <main>
@@ -88,6 +167,16 @@ defmodule NotesToSelfWeb.HomeLive do
       <p>Signed in as {@current_user.username}.</p>
       <p :if={Phoenix.Flash.get(@flash, :info)} role="status">{Phoenix.Flash.get(@flash, :info)}</p>
       <p :if={Phoenix.Flash.get(@flash, :error)} role="alert">{Phoenix.Flash.get(@flash, :error)}</p>
+      <h2>Due notes</h2>
+      <p :if={@active_notes == []} id="active-empty">No due unread notes.</p>
+      <article :for={note <- @active_notes} id={"active-note-#{note.id}"} class="active-note">
+        <p>{note.body}</p>
+        <p>Created: {format_created_at(note.inserted_at)}</p>
+        <p>Check-back date: {format_date(note.check_back_date)}</p>
+        <button type="button" phx-click="mark_note_read" phx-value-note_id={note.id}>
+          Mark as read
+        </button>
+      </article>
       <h2>Write a note</h2>
       <form id="note-form" phx-change="validate_note" phx-submit="create_note">
         <label for="note_body">Note</label>
@@ -133,7 +222,6 @@ defmodule NotesToSelfWeb.HomeLive do
         </p>
         <button type="submit" phx-disable-with="Saving...">Save note</button>
       </form>
-      <p>Your notes will appear here.</p>
       <form action={~p"/logout"} method="post">
         <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
         <input type="hidden" name="_method" value="delete" />

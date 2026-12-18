@@ -1,5 +1,7 @@
 defmodule NotesToSelf.Notes do
-  @moduledoc "Creation and policy for private notes."
+  @moduledoc "Creation, policy, and lifecycle operations for private notes."
+  import Ecto.Query
+
   alias NotesToSelf.Accounts.User
   alias NotesToSelf.Notes.{Crypto, Note, Policy}
   alias NotesToSelf.Repo
@@ -49,6 +51,117 @@ defmodule NotesToSelf.Notes do
   end
 
   def create_note(_user, _attrs, _now), do: {:error, :unauthorized}
+
+  def list_due_notes(%User{id: id}, %Date{} = today) when is_integer(id) do
+    notes =
+      from(note in Note,
+        where:
+          note.user_id == ^id and
+            is_nil(note.read_at) and
+            note.check_back_date <= ^today,
+        order_by: [asc: note.check_back_date, asc: note.inserted_at, asc: note.id],
+        select: note
+      )
+      |> Repo.all()
+
+    Enum.reduce_while(notes, {:ok, []}, fn note, {:ok, active_notes} ->
+      with {:ok, body} <- decrypt_authorized_note(note, id, today) do
+        active_note = %{
+          id: note.id,
+          body: body,
+          check_back_date: note.check_back_date,
+          inserted_at: note.inserted_at
+        }
+
+        {:cont, {:ok, [active_note | active_notes]}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, active_notes} -> {:ok, Enum.reverse(active_notes)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def list_due_notes(%User{id: id}, nil) when is_integer(id),
+    do: list_due_notes(%User{id: id}, Date.utc_today())
+
+  def list_due_notes(%User{}, _today), do: {:error, :invalid_date}
+  def list_due_notes(_user, _today), do: {:error, :unauthorized}
+  def list_due_notes(%User{} = user), do: list_due_notes(user, Date.utc_today())
+
+  def mark_note_read(user, note_id)
+
+  def mark_note_read(%User{} = user, note_id),
+    do: mark_note_read(user, note_id, Date.utc_today(), DateTime.utc_now())
+
+  def mark_note_read(%User{id: id}, note_id, %Date{} = today, %DateTime{} = now)
+      when is_integer(id) do
+    with {:ok, normalized_id} <- normalize_note_id(note_id),
+         true <- id > 0 do
+      now = now |> DateTime.shift_zone!("Etc/UTC") |> DateTime.truncate(:second)
+
+      case Repo.transaction(fn ->
+             note =
+               from(note in Note,
+                 where: note.user_id == ^id and note.id == ^normalized_id,
+                 lock: "FOR UPDATE"
+               )
+               |> Repo.one()
+
+             cond do
+               is_nil(note) ->
+                 Repo.rollback(:not_found)
+
+               not is_nil(note.read_at) ->
+                 note
+
+               Date.compare(note.check_back_date, today) == :gt ->
+                 Repo.rollback(:not_due)
+
+               true ->
+                 note
+                 |> Ecto.Changeset.change(read_at: now)
+                 |> Repo.update!()
+             end
+           end) do
+        {:ok, note} -> {:ok, note}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      false -> {:error, :unauthorized}
+      :error -> {:error, :invalid_note_id}
+    end
+  end
+
+  def mark_note_read(_user, _note_id, _today, _now), do: {:error, :unauthorized}
+
+  defp decrypt_authorized_note(note, user_id, today) do
+    if not is_nil(note.read_at) or Date.compare(note.check_back_date, today) == :gt do
+      {:error, :not_authorized}
+    else
+      Crypto.decrypt(%{
+        ciphertext: note.ciphertext,
+        nonce: note.nonce,
+        tag: note.tag,
+        key_version: note.key_version,
+        user_id: user_id,
+        check_back_date: note.check_back_date
+      })
+    end
+  end
+
+  defp normalize_note_id(id) when is_integer(id) and id > 0, do: {:ok, id}
+
+  defp normalize_note_id(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {parsed, ""} when parsed > 0 -> {:ok, parsed}
+      _ -> :error
+    end
+  end
+
+  defp normalize_note_id(_id), do: :error
 
   def check_back_date(%Date{} = date, 0), do: {:ok, date}
 

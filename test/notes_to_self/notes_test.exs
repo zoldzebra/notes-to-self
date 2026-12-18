@@ -2,6 +2,7 @@ defmodule NotesToSelf.NotesTest do
   use NotesToSelf.DataCase, async: true
 
   alias NotesToSelf.Accounts
+  alias NotesToSelf.Accounts.User
   alias NotesToSelf.Notes
   alias NotesToSelf.Notes.{Crypto, Note}
 
@@ -124,5 +125,121 @@ defmodule NotesToSelf.NotesTest do
 
     assert {:ok, _, 1} =
              Notes.validate(%{"body" => String.duplicate("e\u0301", 2000), "interval" => "1"})
+  end
+
+  test "due-note listing is owner-scoped, due-gated, decrypted, and deterministic" do
+    {:ok, user} = Accounts.register_user(%{username: "due_owner", password: "password"})
+    {:ok, other} = Accounts.register_user(%{username: "due_other", password: "password"})
+    today = ~D[2025-02-15]
+
+    {:ok, due_later} =
+      insert_note(user, "due later", ~D[2025-02-10], ~U[2024-01-01 00:00:00Z])
+
+    {:ok, due_first} =
+      insert_note(user, "due first", ~D[2025-02-10], ~U[2024-02-01 00:00:00Z])
+
+    {:ok, _future} =
+      insert_note(user, "private future", ~D[2025-02-16])
+
+    {:ok, read} =
+      insert_note(user, "already read", ~D[2025-02-10])
+
+    read =
+      read
+      |> Ecto.Changeset.change(read_at: ~U[2025-02-11 00:00:00Z])
+      |> Repo.update!()
+
+    {:ok, other_note} =
+      insert_note(other, "other user's private note", ~D[2025-02-10])
+
+    assert {:ok, active} = Notes.list_due_notes(user, today)
+    assert Enum.map(active, & &1.id) == [due_later.id, due_first.id]
+    assert Enum.map(active, & &1.body) == ["due later", "due first"]
+    refute Enum.any?(active, &(&1.id == read.id))
+    refute Enum.any?(active, &(&1.id == other_note.id))
+  end
+
+  test "mark-as-read is owner-scoped, due-gated, atomic, and idempotent" do
+    {:ok, user} = Accounts.register_user(%{username: "read_owner", password: "password"})
+    {:ok, other} = Accounts.register_user(%{username: "read_other", password: "password"})
+    today = ~D[2025-02-15]
+    now = ~U[2025-02-15 12:00:00Z]
+    {:ok, due} = insert_note(user, "due body", today)
+    {:ok, future} = insert_note(user, "future body", ~D[2025-02-16])
+    {:ok, other_note} = insert_note(other, "other body", today)
+
+    assert {:ok, marked} = Notes.mark_note_read(user, Integer.to_string(due.id), today, now)
+    assert marked.read_at == now
+
+    assert {:ok, repeated} = Notes.mark_note_read(user, due.id, today, ~U[2025-02-16 00:00:00Z])
+    assert repeated.read_at == now
+
+    assert {:error, :not_due} =
+             Notes.mark_note_read(user, future.id, today, now)
+
+    assert {:error, :not_found} =
+             Notes.mark_note_read(user, other_note.id + 999_999, today, now)
+
+    assert {:error, :not_found} =
+             Notes.mark_note_read(user, other_note.id, today, now)
+
+    assert Repo.reload!(due).read_at == now
+    assert Repo.reload!(future).read_at == nil
+    assert Repo.reload!(other_note).read_at == nil
+  end
+
+  test "due APIs cover default and invalid authorization paths" do
+    {:ok, user} = Accounts.register_user(%{username: "due_defaults", password: "password"})
+    today = Date.utc_today()
+    now = DateTime.utc_now()
+    {:ok, due} = insert_note(user, "default due", today)
+
+    assert {:ok, active} = Notes.list_due_notes(user)
+    assert Enum.any?(active, &(&1.id == due.id))
+    assert {:ok, _active} = Notes.list_due_notes(user, nil)
+    assert {:error, :invalid_date} = Notes.list_due_notes(user, "not-a-date")
+    assert {:error, :unauthorized} = Notes.list_due_notes(nil, today)
+
+    assert {:ok, marked} = Notes.mark_note_read(user, due.id)
+    assert marked.read_at != nil
+
+    assert {:error, :invalid_note_id} =
+             Notes.mark_note_read(user, "not-an-id", today, now)
+
+    assert {:error, :invalid_note_id} =
+             Notes.mark_note_read(user, %{"id" => due.id}, today, now)
+
+    assert {:error, :unauthorized} =
+             Notes.mark_note_read(%User{id: 0}, due.id, today, now)
+
+    assert {:error, :unauthorized} =
+             Notes.mark_note_read(nil, due.id, today, now)
+  end
+
+  test "tampered due ciphertext returns an explicit decryption error" do
+    {:ok, user} = Accounts.register_user(%{username: "tampered_due", password: "password"})
+    today = Date.utc_today()
+    {:ok, tampered} = insert_note(user, "tamper me", today)
+
+    _tampered =
+      tampered
+      |> Ecto.Changeset.change(ciphertext: <<0>>)
+      |> Repo.update!()
+
+    assert {:error, :authentication_failed} = Notes.list_due_notes(user, today)
+  end
+
+  defp insert_note(user, body, check_back_date, inserted_at \\ ~U[2024-01-01 00:00:00Z]) do
+    {:ok, encrypted} = Crypto.encrypt(body, user.id, check_back_date)
+
+    %Note{}
+    |> Note.create_changeset(
+      Map.merge(encrypted, %{
+        user_id: user.id,
+        check_back_date: check_back_date,
+        inserted_at: inserted_at
+      })
+    )
+    |> Repo.insert()
   end
 end
