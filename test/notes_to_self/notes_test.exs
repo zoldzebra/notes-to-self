@@ -229,6 +229,106 @@ defmodule NotesToSelf.NotesTest do
     assert {:error, :authentication_failed} = Notes.list_due_notes(user, today)
   end
 
+  test "Old notes are owner-scoped, read-state gated, decrypted, and deterministic" do
+    {:ok, user} = Accounts.register_user(%{username: "old_owner", password: "password"})
+    {:ok, other} = Accounts.register_user(%{username: "old_other", password: "password"})
+
+    {:ok, unread} = insert_note(user, "unread old candidate", ~D[2025-01-01])
+    {:ok, read_later} = insert_note(user, "read later", ~D[2025-01-02])
+    {:ok, read_first} = insert_note(user, "read first", ~D[2025-01-01])
+    {:ok, foreign} = insert_note(other, "foreign read", ~D[2025-01-01])
+
+    read_later =
+      read_later
+      |> Ecto.Changeset.change(read_at: ~U[2025-02-02 12:00:00Z])
+      |> Repo.update!()
+
+    read_first =
+      read_first
+      |> Ecto.Changeset.change(read_at: ~U[2025-02-01 12:00:00Z])
+      |> Repo.update!()
+
+    foreign =
+      foreign
+      |> Ecto.Changeset.change(read_at: ~U[2025-02-03 12:00:00Z])
+      |> Repo.update!()
+
+    assert {:ok, old_notes} = Notes.list_old_notes(user)
+    assert Enum.map(old_notes, & &1.id) == [read_later.id, read_first.id]
+    assert Enum.map(old_notes, & &1.body) == ["read later", "read first"]
+    refute Enum.any?(old_notes, &(&1.id in [unread.id, foreign.id]))
+
+    assert {:ok, authorized} = Notes.authorize_read_note(user, Integer.to_string(read_first.id))
+    assert authorized.id == read_first.id
+    assert {:error, :not_read} = Notes.authorize_read_note(user, unread.id)
+    assert {:error, :not_found} = Notes.authorize_read_note(user, foreign.id)
+  end
+
+  test "tampered Old-note ciphertext fails explicitly without plaintext" do
+    {:ok, user} = Accounts.register_user(%{username: "tampered_old", password: "password"})
+    {:ok, read} = insert_note(user, "tamper old", ~D[2025-01-01])
+
+    tampered =
+      read
+      |> Ecto.Changeset.change(
+        read_at: ~U[2025-01-02 12:00:00Z],
+        ciphertext: <<0>>
+      )
+      |> Repo.update!()
+
+    assert tampered.read_at != nil
+    assert {:error, :authentication_failed} = Notes.list_old_notes(user)
+  end
+
+  test "deletion is permanent and only permits owner read notes" do
+    {:ok, user} = Accounts.register_user(%{username: "delete_owner", password: "password"})
+    {:ok, other} = Accounts.register_user(%{username: "delete_other", password: "password"})
+    {:ok, read} = insert_note(user, "delete me", ~D[2025-01-01])
+    {:ok, unread} = insert_note(user, "keep unread", ~D[2025-01-01])
+    {:ok, foreign} = insert_note(other, "keep foreign", ~D[2025-01-01])
+
+    read =
+      read
+      |> Ecto.Changeset.change(read_at: ~U[2025-01-02 12:00:00Z])
+      |> Repo.update!()
+
+    assert {:ok, deleted} = Notes.delete_read_note(user, Integer.to_string(read.id))
+    assert deleted.id == read.id
+    refute Repo.reload(read)
+
+    assert {:error, :not_found} = Notes.delete_read_note(user, read.id)
+    assert {:error, :not_read} = Notes.delete_read_note(user, unread.id)
+    assert {:error, :not_found} = Notes.delete_read_note(user, foreign.id)
+    assert {:error, :invalid_note_id} = Notes.delete_read_note(user, "not-an-id")
+    assert {:error, :unauthorized} = Notes.delete_read_note(nil, read.id)
+
+    assert Repo.reload!(unread).read_at == nil
+    assert Repo.reload!(foreign).read_at == nil
+  end
+
+  test "Old-note authorization and deletion cover invalid and unauthorized paths" do
+    assert {:error, :unauthorized} = Notes.list_old_notes(nil)
+    assert {:error, :unauthorized} = Notes.authorize_read_note(nil, 1)
+
+    assert {:error, :unauthorized} =
+             Notes.authorize_read_note(%User{id: 0}, 1)
+
+    assert {:error, :invalid_note_id} =
+             Notes.authorize_read_note(%User{id: 1}, "not-an-id")
+
+    assert {:error, :invalid_note_id} =
+             Notes.authorize_read_note(%User{id: 1}, %{"id" => 1})
+
+    assert {:error, :unauthorized} =
+             Notes.delete_read_note(%User{id: 0}, 1)
+
+    assert {:error, :invalid_note_id} =
+             Notes.delete_read_note(%User{id: 1}, "not-an-id")
+
+    assert {:error, :invalid_note_id} =
+             Notes.delete_read_note(%User{id: 1}, %{"id" => 1})
+  end
+
   defp insert_note(user, body, check_back_date, inserted_at \\ ~U[2024-01-01 00:00:00Z]) do
     {:ok, encrypted} = Crypto.encrypt(body, user.id, check_back_date)
 

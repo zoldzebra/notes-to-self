@@ -1,6 +1,6 @@
 # notes-to-self
 
-Notes-to-self is an Elixir/Phoenix LiveView application backed by PostgreSQL. It provides username/password accounts, encrypted note creation, a primary due-note experience, and mark-as-read transitions. Old notes and deletion remain future work.
+Notes-to-self is an Elixir/Phoenix LiveView application backed by PostgreSQL. It provides username/password accounts, encrypted note creation, a primary due-note experience, mark-as-read transitions, and an owner-scoped Old notes page with permanent confirmed deletion.
 
 ## Local development
 
@@ -23,6 +23,8 @@ Development uses a publicly known key by default; it does not protect the confid
 The note policy lives in `config/config.exs`: the default limit is 2,000 Unicode graphemes and the allowed intervals are 1, 3, 6, 12 and 36 calendar months. Existing notes keep their original check-back dates if the policy changes.
 
 In development, **Today (development only)** creates a note due on the current UTC date, which can differ from your local date. The option is disabled by default in test and production. The note appears on the primary due-notes page immediately and can be marked read.
+
+The secondary **Old notes** page contains only notes that the signed-in user has marked read. Opening the page and using **Delete** requires a separate confirmation step. Only read notes can be deleted; scheduled and due-but-unread notes remain protected.
 
 The standard LiveView creation form includes note text in event telemetry metadata. Phoenix filters `body` from event logs, but telemetry handlers can access the text and must not record or export it.
 

@@ -295,6 +295,112 @@ defmodule NotesToSelfWeb.HomeLiveTest do
     assert html =~ "Due notes could not be loaded."
   end
 
+  test "Old notes route lists only read notes and supports confirmed permanent deletion", %{
+    conn: conn,
+    user: user
+  } do
+    today = Date.utc_today()
+    {:ok, unread} = insert_note(user, "private unread body", Date.add(today, 1))
+    {:ok, read} = insert_note(user, "<script>old body</script>", today)
+
+    read =
+      read
+      |> Ecto.Changeset.change(read_at: ~U[2025-01-02 12:00:00Z])
+      |> Repo.update!()
+
+    {:ok, _view, html} = live(conn, "/")
+    assert html =~ "Old notes"
+    refute html =~ "private unread body"
+    refute html =~ "old body"
+
+    {:ok, old_view, old_html} = live(conn, "/old")
+    assert old_html =~ "old body"
+    assert old_html =~ "&lt;script&gt;"
+    assert old_html =~ "Read: January 2, 2025 at 12:00 UTC"
+    assert old_html =~ "Created: January 1, 2024 at 00:00 UTC"
+    assert old_html =~ "Check-back date:"
+    refute old_html =~ "private unread body"
+    refute has_element?(old_view, "#old-note-#{unread.id}")
+    assert has_element?(old_view, "#old-note-#{read.id}")
+
+    html = render_click(old_view, "request_delete", %{"note_id" => read.id})
+    assert html =~ "Permanently delete this note?"
+
+    html = render_click(old_view, "cancel_delete", %{})
+    refute html =~ "Permanently delete this note?"
+    assert Repo.reload!(read).read_at != nil
+
+    render_click(old_view, "request_delete", %{"note_id" => Integer.to_string(read.id)})
+    html = render_click(old_view, "confirm_delete", %{"note_id" => Integer.to_string(read.id)})
+    assert html =~ "Note permanently deleted."
+    assert html =~ "No old notes."
+    refute Repo.reload(read)
+
+    assert Repo.reload!(unread).read_at == nil
+  end
+
+  test "Old notes guards unread, foreign, malformed, and revoked deletion", %{
+    conn: conn,
+    user: user,
+    token: token
+  } do
+    today = Date.utc_today()
+    {:ok, unread} = insert_note(user, "still unread", today)
+    {:ok, other} = Accounts.register_user(%{username: "old_live_other", password: "password"})
+    {:ok, foreign} = insert_note(other, "foreign old body", today)
+
+    foreign =
+      foreign
+      |> Ecto.Changeset.change(read_at: ~U[2025-01-02 12:00:00Z])
+      |> Repo.update!()
+
+    {:ok, view, html} = live(conn, "/old")
+    refute html =~ "still unread"
+    refute html =~ "foreign old body"
+
+    html = render_click(view, "request_delete", %{"note_id" => unread.id})
+    assert html =~ "That note is not read yet."
+    assert Repo.reload!(unread).read_at == nil
+
+    html = render_click(view, "request_delete", %{})
+    assert html =~ "Could not prepare the note for deletion."
+
+    html = render_click(view, "confirm_delete", %{"note_id" => unread.id})
+    assert html =~ "That note is not read yet."
+
+    html = render_click(view, "request_delete", %{"note_id" => foreign.id})
+    assert html =~ "That note could not be found."
+
+    html = render_click(view, "confirm_delete", %{"note_id" => foreign.id})
+    assert html =~ "That note could not be found."
+    assert Repo.reload!(foreign).read_at != nil
+
+    html = render_click(view, "request_delete", %{"note_id" => "not-an-id"})
+    assert html =~ "Could not prepare the note for deletion."
+
+    html = render_click(view, "confirm_delete", %{})
+    assert html =~ "Could not delete the note."
+
+    html = render_click(view, "confirm_delete", %{"note_id" => "not-an-id"})
+    assert html =~ "Could not delete the note."
+
+    {:ok, tampered} = insert_note(user, "tampered old body", today)
+
+    tampered
+    |> Ecto.Changeset.change(
+      read_at: ~U[2025-01-02 12:00:00Z],
+      ciphertext: <<0>>
+    )
+    |> Repo.update!()
+
+    {:ok, _tampered_view, tampered_html} = live(conn, "/old")
+    assert tampered_html =~ "Old notes could not be loaded."
+
+    Accounts.revoke_session(token)
+    render_click(view, "confirm_delete", %{"note_id" => foreign.id})
+    assert_redirect(view, "/login")
+  end
+
   defp readable_date(date), do: "#{Calendar.strftime(date, "%B")} #{date.day}, #{date.year}"
 
   defp insert_note(user, body, check_back_date) do

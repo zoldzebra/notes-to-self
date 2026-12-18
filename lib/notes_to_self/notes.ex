@@ -137,8 +137,117 @@ defmodule NotesToSelf.Notes do
 
   def mark_note_read(_user, _note_id, _today, _now), do: {:error, :unauthorized}
 
+  def list_old_notes(%User{id: id}) when is_integer(id) do
+    notes =
+      from(note in Note,
+        where: note.user_id == ^id and not is_nil(note.read_at),
+        order_by: [
+          desc: note.read_at,
+          asc: note.check_back_date,
+          asc: note.inserted_at,
+          asc: note.id
+        ],
+        select: note
+      )
+      |> Repo.all()
+
+    Enum.reduce_while(notes, {:ok, []}, fn note, {:ok, old_notes} ->
+      with {:ok, body} <- decrypt_authorized_read_note(note, id) do
+        old_note = %{
+          id: note.id,
+          body: body,
+          check_back_date: note.check_back_date,
+          read_at: note.read_at,
+          inserted_at: note.inserted_at
+        }
+
+        {:cont, {:ok, [old_note | old_notes]}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, old_notes} -> {:ok, Enum.reverse(old_notes)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def list_old_notes(_user), do: {:error, :unauthorized}
+
+  def authorize_read_note(%User{id: id}, note_id)
+      when is_integer(id) do
+    with {:ok, normalized_id} <- normalize_note_id(note_id),
+         true <- id > 0 do
+      note =
+        from(note in Note,
+          where: note.user_id == ^id and note.id == ^normalized_id
+        )
+        |> Repo.one()
+
+      cond do
+        is_nil(note) -> {:error, :not_found}
+        is_nil(note.read_at) -> {:error, :not_read}
+        true -> {:ok, %{id: note.id, read_at: note.read_at}}
+      end
+    else
+      false -> {:error, :unauthorized}
+      :error -> {:error, :invalid_note_id}
+    end
+  end
+
+  def authorize_read_note(_user, _note_id), do: {:error, :unauthorized}
+
+  def delete_read_note(%User{id: id}, note_id) when is_integer(id) do
+    with {:ok, normalized_id} <- normalize_note_id(note_id),
+         true <- id > 0 do
+      case Repo.transaction(fn ->
+             note =
+               from(note in Note,
+                 where: note.user_id == ^id and note.id == ^normalized_id,
+                 lock: "FOR UPDATE"
+               )
+               |> Repo.one()
+
+             cond do
+               is_nil(note) ->
+                 Repo.rollback(:not_found)
+
+               is_nil(note.read_at) ->
+                 Repo.rollback(:not_read)
+
+               true ->
+                 deleted = Repo.delete!(note)
+                 %{id: deleted.id, read_at: deleted.read_at}
+             end
+           end) do
+        {:ok, deleted} -> {:ok, deleted}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      false -> {:error, :unauthorized}
+      :error -> {:error, :invalid_note_id}
+    end
+  end
+
+  def delete_read_note(_user, _note_id), do: {:error, :unauthorized}
+
   defp decrypt_authorized_note(note, user_id, today) do
     if not is_nil(note.read_at) or Date.compare(note.check_back_date, today) == :gt do
+      {:error, :not_authorized}
+    else
+      Crypto.decrypt(%{
+        ciphertext: note.ciphertext,
+        nonce: note.nonce,
+        tag: note.tag,
+        key_version: note.key_version,
+        user_id: user_id,
+        check_back_date: note.check_back_date
+      })
+    end
+  end
+
+  defp decrypt_authorized_read_note(note, user_id) do
+    if is_nil(note.read_at) do
       {:error, :not_authorized}
     else
       Crypto.decrypt(%{

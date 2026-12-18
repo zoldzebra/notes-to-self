@@ -29,6 +29,7 @@ defmodule NotesToSelfWeb.Router do
 
     live_session :authenticated, on_mount: [{NotesToSelfWeb.UserAuth, :require_authenticated}] do
       live "/", HomeLive, :index
+      live "/old", HomeLive, :old
     end
   end
 end
