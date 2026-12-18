@@ -4,6 +4,21 @@ if System.get_env("PHX_SERVER") do
   config :notes_to_self, NotesToSelfWeb.Endpoint, server: true
 end
 
+if config_env() != :test do
+  key = System.get_env("NOTES_ENCRYPTION_KEY")
+
+  if config_env() == :prod do
+    case key && Base.decode64(key) do
+      {:ok, decoded} when byte_size(decoded) == 32 -> :ok
+      _ -> raise "NOTES_ENCRYPTION_KEY must be Base64-encoded 32-byte key material"
+    end
+  end
+
+  if key do
+    config :notes_to_self, :note_encryption_key, key
+  end
+end
+
 if config_env() == :prod do
   railway_proxy =
     case System.get_env("TRUST_RAILWAY_PROXY", "false") do

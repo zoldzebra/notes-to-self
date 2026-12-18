@@ -1,5 +1,8 @@
 import Config
 
+config :notes_to_self, :note_encryption_key, Base.encode64(:binary.copy(<<1>>, 32))
+config :notes_to_self, :note_allow_today, true
+
 # Configure your database
 config :notes_to_self, NotesToSelf.Repo,
   username: System.get_env("PGUSER", "postgres"),

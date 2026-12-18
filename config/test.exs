@@ -16,6 +16,8 @@ config :notes_to_self, NotesToSelf.Repo,
 
 config :argon2_elixir, t_cost: 1, m_cost: 8
 
+config :notes_to_self, :note_encryption_key, Base.encode64(:binary.copy(<<0>>, 32))
+
 if socket_dir = System.get_env("PGSOCKET") do
   config :notes_to_self, NotesToSelf.Repo, socket_dir: socket_dir
 end

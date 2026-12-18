@@ -10,9 +10,12 @@ import Config
 config :notes_to_self,
   ecto_repos: [NotesToSelf.Repo],
   generators: [timestamp_type: :utc_datetime],
-  session_validity_days: 30
+  session_validity_days: 30,
+  note_policy: [max_note_length: 2_000, check_back_intervals_months: [1, 3, 6, 12, 36]],
+  note_allow_today: false,
+  note_key_version: 1
 
-config :phoenix, :filter_parameters, ["password", "token"]
+config :phoenix, :filter_parameters, ["password", "token", "body"]
 
 # Configure the endpoint
 config :notes_to_self, NotesToSelfWeb.Endpoint,

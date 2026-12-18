@@ -311,7 +311,7 @@ Plaintext note text exists only transiently in authorized application memory for
 - A user's note list and state changes remain correct across reloads and sessions because PostgreSQL is the source of truth.
 - Due-note comparisons use the documented UTC date predicate (`check_back_date <= today_utc`).
 - Query only the current user's records and index the fields used for due-note lookup and ordering.
-- Do not include note bodies in telemetry, logs, analytics, or exception messages.
+- Do not record note bodies in logs, analytics, or exception messages. **Phase 2 decision:** the standard LiveView creation form sends plaintext note bodies in event telemetry metadata. Event logs filter `body`, but telemetry handlers must be trusted not to record or export that metadata.
 - Fail clearly if required configuration or persistence operations are invalid; never silently broaden the allowed intervals or return success-shaped fallbacks.
 
 ## 11. Delivery phases
